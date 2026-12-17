@@ -177,6 +177,81 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(new_cust["status"], "pending")
         self.assertIn("Vikram (naya customer), 300 rupaye jama, sahi?", new_cust["message"])
 
+    def test_daily_summary_maths_thresholds_and_reminders(self) -> None:
+        # Prior day balance for Ramesh (500) and Priya (800).
+        self.hisab_path.write_text(
+            json.dumps(
+                {
+                    "2026-12-16": {
+                        "stock": {},
+                        "counters": {},
+                        "sales": {},
+                        "udhaar": {"Ramesh Kumar": 500, "Priya": 800},
+                        "jama": {},
+                        "pending_jobs": [],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        self.ledger.propose_entries(
+            [
+                {"bucket": "sales", "mode": "ADD", "key": "Cash", "value": 1200, "raw_text": "cash 1200"},
+                {"bucket": "sales", "mode": "ADD", "key": "UPI", "value": 850, "raw_text": "upi 850"},
+                {"bucket": "counters", "mode": "ADD", "key": "B&W prints", "value": 420, "raw_text": "420 bw"},
+                {"bucket": "counters", "mode": "ADD", "key": "color prints", "value": 80, "raw_text": "80 color"},
+                {"bucket": "udhaar", "mode": "ADD", "key": "Suresh", "value": 350, "raw_text": "suresh 350"},
+                {"bucket": "udhaar", "mode": "ADD", "key": "Amit", "value": 100, "raw_text": "amit 100"},
+                {"bucket": "jama", "mode": "ADD", "key": "Ramesh Kumar", "value": 200, "raw_text": "ramesh 200 jama"},
+                {"bucket": "stock", "mode": "OVERWRITE", "key": "A4 paper reams", "value": 5, "raw_text": "5 reams"},
+                {"bucket": "stock", "mode": "OVERWRITE", "key": "toner", "value": 3, "raw_text": "3 toner"},
+                {"bucket": "stock", "mode": "OVERWRITE", "key": "binding covers", "value": 8, "raw_text": "8 covers"},
+                {"bucket": "pending_jobs", "mode": "ADD", "key": "Sharma 100 prints", "value": "Sharma 100 prints", "raw_text": "sharma 100 prints"},
+            ]
+        )
+        self.ledger.confirm_entries()
+
+        summary = self.ledger.compute_daily_summary()
+        self.assertEqual(summary["total_sales"], 2050)
+        self.assertEqual(summary["total_prints"], 500)
+        self.assertEqual(summary["udhaar_today"], 450)
+        self.assertEqual(summary["jama_today"], 200)
+        # Pending balances: Priya=800, Suresh=350, Ramesh=500-200=300, Amit=100 -> top 3 excludes Amit.
+        self.assertEqual(
+            summary["top_pending"],
+            [("Priya", 800), ("Suresh", 350), ("Ramesh Kumar", 300)],
+        )
+        # Thresholds: A4 paper reams <= 5 (5), binding covers <= 10 (8), toner (3 > 2) excluded.
+        low_items = {item["item"]: item["count"] for item in summary["low_stock"]}
+        self.assertEqual(low_items, {"A4 paper reams": 5, "binding covers": 8})
+        self.assertEqual(summary["pending_jobs"], ["Sharma 100 prints"])
+
+        # Top 2 friendly Hinglish reminders under 25 words each.
+        self.assertEqual(len(summary["reminders"]), 2)
+        for reminder in summary["reminders"]:
+            self.assertLess(len(reminder.split()), 25)
+
+        telegram_msg = self.ledger.format_telegram_summary(summary)
+        self.assertIn("Sales: Rs 2050 | Prints: 500", telegram_msg)
+        self.assertIn("Priya", telegram_msg)
+        self.assertIn("Suresh", telegram_msg)
+
+        # Marking summarized must allow further entries/corrections afterwards.
+        self.ledger.mark_summarized()
+        self.assertTrue(self.ledger.get_today_data().get("summarized"))
+
+        self.ledger.propose_entries(
+            [{"bucket": "sales", "mode": "ADD", "key": "Cash", "value": 100, "raw_text": "100 aur cash"}]
+        )
+        after = self.ledger.confirm_entries()
+        self.assertEqual(after["balances"]["sales"]["Cash"], 1300)
+        self.assertTrue(after["balances"].get("summarized"))
+
+        spoken_fail = self.ledger.format_spoken_summary(summary, telegram_ok=False)
+        self.assertIn("2050", spoken_fail)
+        self.assertIn("dikkat", spoken_fail.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

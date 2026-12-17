@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -16,8 +18,10 @@ from livekit.agents.llm import ToolError, ToolFlag
 from livekit.plugins import google, sarvam
 
 from ledger import Ledger
+from telegram import send_telegram_message
 
 load_dotenv()
+logger = logging.getLogger("hisab-agent")
 
 SYSTEM_PROMPT = """You are a shop assistant helping a stationery and print shop owner maintain daily hisab by voice.
 Speak in the same language mix the owner uses (Hindi, Hinglish, or Marathi). Write Indic words in Devanagari and English words in Latin script so speech sounds natural.
@@ -28,6 +32,7 @@ Always call propose_entries first, read the entries back, wait for a clear yes f
 If the owner says no or corrects something, fix only that entry, call propose_entries with the updated list, and read back only the corrected entry.
 If a total is ambiguous (for example 'total 650 prints hue'), ask whether it is an addition or a correction before proposing.
 If you did not understand twice in a row, say so briefly and ask him to say it again later; do not loop.
+When the owner asks for today's summary or closing hisab, call get_daily_summary and read its two-sentence summary aloud.
 Never invent entries."""
 
 
@@ -77,6 +82,26 @@ class HisabAssistant(Agent):
     async def cancel_pending(self, context: RunContext) -> str:
         """Clear pending unconfirmed entries when the owner cancels."""
         return self._ledger.cancel_pending()
+
+    @function_tool(flags=ToolFlag.IGNORE_ON_ENTER)
+    async def get_daily_summary(self, context: RunContext) -> str:
+        """Compute today's hisab summary, send it to Telegram, mark today summarized, and return a 2-sentence spoken summary."""
+        summary = self._ledger.compute_daily_summary()
+        telegram_text = self._ledger.format_telegram_summary(summary)
+
+        telegram_ok = False
+        try:
+            await asyncio.to_thread(send_telegram_message, telegram_text)
+            telegram_ok = True
+        except Exception as exc:
+            logger.warning("Failed to send Telegram daily summary: %s", exc)
+
+        try:
+            self._ledger.mark_summarized()
+        except Exception as exc:
+            logger.warning("Failed to mark day as summarized: %s", exc)
+
+        return self._ledger.format_spoken_summary(summary, telegram_ok=telegram_ok)
 
 
 server = AgentServer()
