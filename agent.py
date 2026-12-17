@@ -1,24 +1,82 @@
+from typing import Literal
+
 from dotenv import load_dotenv
+from pydantic import BaseModel, Field
+
 from livekit import agents
-from livekit.agents import Agent, AgentServer, AgentSession, TurnHandlingOptions
+from livekit.agents import (
+    Agent,
+    AgentServer,
+    AgentSession,
+    RunContext,
+    TurnHandlingOptions,
+    function_tool,
+)
+from livekit.agents.llm import ToolError, ToolFlag
 from livekit.plugins import google, sarvam
+
+from ledger import Ledger
 
 load_dotenv()
 
+SYSTEM_PROMPT = """You are a shop assistant helping a stationery and print shop owner maintain daily hisab by voice.
+Speak in the same language mix the owner uses (Hindi, Hinglish, or Marathi). Write Indic words in Devanagari and English words in Latin script so speech sounds natural.
+Reply in at most two short spoken sentences. Use plain spoken text only with no markdown, no emojis, and no bullet lists.
+Let the owner finish a long list before you reply.
+Ask ONE short question only when an amount or a name is missing or unclear. Never guess an amount.
+Always call propose_entries first, read the entries back, wait for a clear yes from the owner, and only then call confirm_entries.
+If the owner says no or corrects something, fix only that entry, call propose_entries with the updated list, and read back only the corrected entry.
+If a total is ambiguous (for example 'total 650 prints hue'), ask whether it is an addition or a correction before proposing.
+If you did not understand twice in a row, say so briefly and ask him to say it again later; do not loop.
+Never invent entries."""
 
-class HinglishAssistant(Agent):
-    """Minimal Hinglish conversational voice assistant."""
 
-    def __init__(self) -> None:
-        super().__init__(
-            instructions=(
-                "You are a friendly voice assistant who speaks natural Hinglish, "
-                "mixing everyday Hindi and English words naturally. "
-                "Write Hindi words in Devanagari and English words in Latin script so speech sounds natural. "
-                "Reply in at most two short sentences using plain spoken text only, "
-                "with no markdown, bullet points, asterisks, or emojis."
-            )
-        )
+class ProposedEntryInput(BaseModel):
+    bucket: Literal["stock", "counters", "sales", "udhaar", "jama", "pending_jobs"]
+    mode: Literal["ADD", "SUBTRACT", "OVERWRITE"]
+    key: str = Field(description="Item, machine, 'Cash'/'UPI', customer name, or pending job.")
+    value: float | str = Field(description="Numeric count/rupees, or job text for pending_jobs.")
+    raw_text: str = Field(description="Exact spoken phrase from the owner for this entry.")
+    confirm_new_customer: bool = Field(
+        default=False,
+        description="Set true only if owner confirmed this is a new customer despite a close existing name.",
+    )
+
+
+class HisabAssistant(Agent):
+    """Voice assistant backed by a confirmation-gated daily shop ledger."""
+
+    def __init__(self, ledger: Ledger, instructions: str) -> None:
+        super().__init__(instructions=instructions)
+        self._ledger = ledger
+
+    @function_tool(flags=ToolFlag.IGNORE_ON_ENTER)
+    async def propose_entries(
+        self,
+        context: RunContext,
+        entries: list[ProposedEntryInput],
+    ) -> str:
+        """Stage ledger entries in memory without saving and return a Hinglish read-back or clarification question."""
+        try:
+            result = self._ledger.propose_entries([e.model_dump() for e in entries])
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        return str(result["message"])
+
+    @function_tool(flags=ToolFlag.IGNORE_ON_ENTER)
+    async def confirm_entries(self, context: RunContext) -> str:
+        """Write previously proposed entries to hisab.json after the owner confirms."""
+        context.disallow_interruptions()
+        try:
+            result = self._ledger.confirm_entries()
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        return f"Saved for {result['date']}. Updated hisab: {result['snapshot']}"
+
+    @function_tool(flags=ToolFlag.IGNORE_ON_ENTER)
+    async def cancel_pending(self, context: RunContext) -> str:
+        """Clear pending unconfirmed entries when the owner cancels."""
+        return self._ledger.cancel_pending()
 
 
 server = AgentServer()
@@ -26,6 +84,13 @@ server = AgentServer()
 
 @server.rtc_session()
 async def entrypoint(ctx: agents.JobContext) -> None:
+    ledger = Ledger()
+    instructions = (
+        f"{SYSTEM_PROMPT}\n\n"
+        f"Today's date ({ledger.today_iso}) logged hisab snapshot:\n"
+        f"{ledger.format_today_snapshot()}"
+    )
+
     session = AgentSession(
         stt=sarvam.STTRealtime(
             model="saaras:v4",
@@ -48,12 +113,12 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     )
 
     await session.start(
-        agent=HinglishAssistant(),
+        agent=HisabAssistant(ledger=ledger, instructions=instructions),
         room=ctx.room,
     )
 
     await session.generate_reply(
-        instructions="Greet the user warmly in one short Hinglish sentence and ask how you can help."
+        instructions="Greet the shop owner warmly in one short Hinglish sentence and ask what to log."
     )
 
 
