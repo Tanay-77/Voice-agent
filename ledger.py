@@ -12,6 +12,7 @@ NUMERIC_BUCKETS = ("stock", "counters", "sales", "udhaar", "jama")
 ALL_BUCKETS = (*NUMERIC_BUCKETS, "pending_jobs")
 CUSTOMER_BUCKETS = ("udhaar", "jama")
 VALID_MODES = ("ADD", "SUBTRACT", "OVERWRITE")
+BASE_DIR = Path(__file__).resolve().parent
 
 # Edit stock reorder thresholds here (case-insensitive item name -> count).
 STOCK_THRESHOLDS: dict[str, int | float] = {
@@ -132,8 +133,8 @@ class Ledger:
 
     def __init__(
         self,
-        hisab_path: str | Path = "hisab.json",
-        customers_path: str | Path = "customers.json",
+        hisab_path: str | Path = BASE_DIR / "hisab.json",
+        customers_path: str | Path = BASE_DIR / "customers.json",
         today_fn: Callable[[], str] | None = None,
         stock_thresholds: dict[str, int | float] | None = None,
     ) -> None:

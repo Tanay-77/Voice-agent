@@ -29,6 +29,7 @@ Reply in at most two short spoken sentences. Use plain spoken text only with no 
 Let the owner finish a long list before you reply.
 Ask ONE short question only when an amount or a name is missing or unclear. Never guess an amount.
 Always call propose_entries first, read the entries back, wait for a clear yes from the owner, and only then call confirm_entries.
+Never say an entry is saved unless confirm_entries has run and succeeded.
 If the owner says no or corrects something, fix only that entry, call propose_entries with the updated list, and read back only the corrected entry.
 If a total is ambiguous (for example 'total 650 prints hue'), ask whether it is an addition or a correction before proposing.
 If you did not understand twice in a row, say so briefly and ask him to say it again later; do not loop.
@@ -62,20 +63,27 @@ class HisabAssistant(Agent):
         entries: list[ProposedEntryInput],
     ) -> str:
         """Stage ledger entries in memory without saving and return a Hinglish read-back or clarification question."""
+        payload = [e.model_dump() for e in entries]
+        logger.info("propose_entries called: %s", payload)
         try:
-            result = self._ledger.propose_entries([e.model_dump() for e in entries])
+            result = self._ledger.propose_entries(payload)
         except ValueError as exc:
+            logger.warning("propose_entries failed: %s", exc)
             raise ToolError(str(exc)) from exc
+        logger.info("propose_entries result: %s", result)
         return str(result["message"])
 
     @function_tool(flags=ToolFlag.IGNORE_ON_ENTER)
     async def confirm_entries(self, context: RunContext) -> str:
         """Write previously proposed entries to hisab.json after the owner confirms."""
         context.disallow_interruptions()
+        logger.info("confirm_entries called (pending=%d)", len(self._ledger.pending_entries))
         try:
             result = self._ledger.confirm_entries()
         except ValueError as exc:
+            logger.warning("confirm_entries failed: %s", exc)
             raise ToolError(str(exc)) from exc
+        logger.info("confirm_entries saved to %s for %s", self._ledger.hisab_path, result["date"])
         return f"Saved for {result['date']}. Updated hisab: {result['snapshot']}"
 
     @function_tool(flags=ToolFlag.IGNORE_ON_ENTER)
