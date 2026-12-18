@@ -33,6 +33,7 @@ Never say an entry is saved unless confirm_entries has run and succeeded.
 If the owner says no or corrects something, fix only that entry, call propose_entries with the updated list, and read back only the corrected entry.
 If a total is ambiguous (for example 'total 650 prints hue'), ask whether it is an addition or a correction before proposing.
 If you did not understand twice in a row, say so briefly and ask him to say it again later; do not loop.
+When the owner asks how much udhaar or balance a customer has, call get_customer_balance.
 When the owner asks for today's summary or closing hisab, call get_daily_summary and read its two-sentence summary aloud.
 Never invent entries."""
 
@@ -92,6 +93,15 @@ class HisabAssistant(Agent):
         return self._ledger.cancel_pending()
 
     @function_tool(flags=ToolFlag.IGNORE_ON_ENTER)
+    async def get_customer_balance(
+        self,
+        context: RunContext,
+        customer_name: str = "",
+    ) -> str:
+        """Check total pending udhaar across all dates for a customer, or list open balances if empty."""
+        return self._ledger.get_customer_balance(customer_name)
+
+    @function_tool(flags=ToolFlag.IGNORE_ON_ENTER)
     async def get_daily_summary(self, context: RunContext) -> str:
         """Compute today's hisab summary, send it to Telegram, mark today summarized, and return a 2-sentence spoken summary."""
         summary = self._ledger.compute_daily_summary()
@@ -121,7 +131,9 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     instructions = (
         f"{SYSTEM_PROMPT}\n\n"
         f"Today's date ({ledger.today_iso}) logged hisab snapshot:\n"
-        f"{ledger.format_today_snapshot()}"
+        f"{ledger.format_today_snapshot()}\n"
+        f"Total open udhaar across all dates:\n"
+        f"{ledger.format_open_balances_snapshot()}"
     )
 
     session = AgentSession(

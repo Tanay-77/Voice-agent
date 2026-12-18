@@ -342,19 +342,11 @@ class Ledger:
             return "Pending entries cancel kar di hain."
         return "Abhi koi pending entry nahi hai."
 
-    def compute_daily_summary(self) -> dict[str, Any]:
-        """Compute today's totals, top pending balances, low stock items, and reminders."""
-        hisab = self._load_hisab()
+    def _all_customer_balances(
+        self, hisab: dict[str, dict[str, Any]]
+    ) -> tuple[dict[str, float], dict[str, str]]:
+        """Aggregate (udhaar - jama) per normalized customer name up to today_iso."""
         today = self.today_iso
-        day = self.get_today_data()
-
-        sales_map: dict[str, int | float] = day["sales"]
-        total_sales = sum(float(v) for v in sales_map.values())
-        total_prints = sum(float(v) for v in day["counters"].values())
-        udhaar_today = sum(float(v) for v in day["udhaar"].values())
-        jama_today = sum(float(v) for v in day["jama"].values())
-
-        # Pending balance aggregates udhaar minus jama across all dates up to today.
         balances_by_key: dict[str, float] = {}
         display_names: dict[str, str] = {}
         for day_key, record in hisab.items():
@@ -368,6 +360,63 @@ class Ledger:
                 norm = _normalize_text(str(cust))
                 display_names.setdefault(norm, str(cust).strip())
                 balances_by_key[norm] = balances_by_key.get(norm, 0.0) - float(amt)
+        return balances_by_key, display_names
+
+    def format_open_balances_snapshot(self) -> str:
+        """Return a short snapshot of customers who currently owe udhaar across all dates."""
+        balances_by_key, display_names = self._all_customer_balances(self._load_hisab())
+        open_items = [
+            (display_names[norm], bal)
+            for norm, bal in balances_by_key.items()
+            if bal > 0
+        ]
+        open_items.sort(key=lambda item: (-item[1], item[0].lower()))
+        if not open_items:
+            return "Koi pending udhaar nahi hai."
+        return ", ".join(f"{name}={_fmt_num(bal)}" for name, bal in open_items[:10])
+
+    def get_customer_balance(self, customer_name: str = "") -> str:
+        """Look up a customer's total pending udhaar across all dates up to today."""
+        balances_by_key, display_names = self._all_customer_balances(self._load_hisab())
+        query = customer_name.strip()
+        if not query:
+            return f"Open udhaar: {self.format_open_balances_snapshot()}"
+
+        # Match against both customers.json and any names already in hisab.json.
+        known: list[str] = list(self.load_customers())
+        seen = {_normalize_text(name) for name in known}
+        for norm, disp in display_names.items():
+            if norm not in seen:
+                known.append(disp)
+                seen.add(norm)
+
+        match_kind, matched = _match_customer(query, known)
+        if match_kind == "fuzzy" and matched is not None:
+            return f"{matched}, wahi jo pehle aaye the?"
+        if match_kind == "new" or matched is None:
+            return f"{query} ka koi hisab nahi mila."
+
+        norm = _normalize_text(matched)
+        bal = balances_by_key.get(norm, 0.0)
+        if bal > 0:
+            return f"{matched} par total {_fmt_num(bal)} rupaye udhaar baki hai."
+        if bal < 0:
+            return f"{matched} ka {_fmt_num(abs(bal))} rupaye jama advance hai."
+        return f"{matched} ka koi udhaar baki nahi hai."
+
+    def compute_daily_summary(self) -> dict[str, Any]:
+        """Compute today's totals, top pending balances, low stock items, and reminders."""
+        hisab = self._load_hisab()
+        today = self.today_iso
+        day = self.get_today_data()
+
+        sales_map: dict[str, int | float] = day["sales"]
+        total_sales = sum(float(v) for v in sales_map.values())
+        total_prints = sum(float(v) for v in day["counters"].values())
+        udhaar_today = sum(float(v) for v in day["udhaar"].values())
+        jama_today = sum(float(v) for v in day["jama"].values())
+
+        balances_by_key, display_names = self._all_customer_balances(hisab)
 
         pending_list = [
             (

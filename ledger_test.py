@@ -252,6 +252,32 @@ class LedgerTest(unittest.TestCase):
         self.assertIn("2050", spoken_fail)
         self.assertIn("dikkat", spoken_fail.lower())
 
+    def test_customer_balance_across_days(self) -> None:
+        self.hisab_path.write_text(
+            json.dumps(
+                {
+                    "2026-12-18": {
+                        "stock": {},
+                        "counters": {},
+                        "sales": {},
+                        "udhaar": {"Ramesh Kumar": 100},
+                        "jama": {"Suresh": 20},
+                        "pending_jobs": [],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        tomorrow = Ledger(
+            hisab_path=self.hisab_path,
+            customers_path=self.customers_path,
+            today_fn=lambda: "2026-12-19",
+        )
+        self.assertIn("100 rupaye udhaar baki", tomorrow.get_customer_balance("Ramesh Kumar"))
+        self.assertIn("20 rupaye jama advance", tomorrow.get_customer_balance("Suresh"))
+        self.assertIn("wahi jo pehle aaye the", tomorrow.get_customer_balance("Ramesh"))
+        self.assertIn("Ramesh Kumar=100", tomorrow.format_open_balances_snapshot())
+
 
 if __name__ == "__main__":
     unittest.main()
